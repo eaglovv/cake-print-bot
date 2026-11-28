@@ -1,7 +1,13 @@
 import io
 from dataclasses import dataclass
+
+import numpy as np
 from PIL import Image, ImageFilter, ImageOps
-from rembg import remove
+
+try:
+    from rembg import remove as _rembg_remove
+except ImportError:
+    _rembg_remove = None
 
 DPI = 300
 
@@ -31,6 +37,22 @@ def add_white_contour(img: Image.Image, border_px: int = 15) -> Image.Image:
     return Image.alpha_composite(contour_layer, img)
 
 
+def _fallback_remove_bg(img: Image.Image) -> Image.Image:
+    """Простой фолбэк без rembg: убирает почти белый/светлый фон, если альфы ещё нет."""
+    rgba = img.convert("RGBA")
+    arr = np.array(rgba, dtype=np.uint8)
+    rgb = arr[:, :, :3]
+    alpha = arr[:, :, 3]
+
+    # Если уже есть прозрачные пиксели — не трогаем альфу
+    if np.any(alpha < 250):
+        return rgba
+
+    is_light = (rgb[:, :, 0] >= 242) & (rgb[:, :, 1] >= 242) & (rgb[:, :, 2] >= 242)
+    arr[:, :, 3] = np.where(is_light, 0, 255).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")
+
+
 def process_image(raw_bytes: bytes, target_height_cm: float, mode: str) -> CakeItem:
     """
     mode:
@@ -41,7 +63,11 @@ def process_image(raw_bytes: bytes, target_height_cm: float, mode: str) -> CakeI
     img = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
 
     if mode in ("cut", "sticker"):
-        img = remove(img)
+        if _rembg_remove is not None:
+            img = _rembg_remove(img)
+        else:
+            img = _fallback_remove_bg(img)
+
         bbox = img.getbbox()
         if bbox:
             img = img.crop(bbox)
