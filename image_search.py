@@ -16,10 +16,16 @@ class HdCandidate:
     height: int
 
 
+last_debug_error: str = ""
+
+
 def suggest_search_query(cutout_rgba: Image.Image) -> str:
     """Через Gemini определяет объект на вырезанном куске и формирует короткий запрос."""
+    global last_debug_error
+    last_debug_error = ""
+
     if not GEMINI_API_KEY:
-        print("[GEMINI QUERY ERR] GEMINI_API_KEY is empty")
+        last_debug_error = "GEMINI_API_KEY is empty"
         return "cartoon character clipart png high resolution"
 
     try:
@@ -45,17 +51,16 @@ def suggest_search_query(cutout_rgba: Image.Image) -> str:
         query = (resp.text or "").strip().strip('"').strip("'")
         return query or "cartoon character clipart png high resolution"
     except Exception as e:
-        print("[GEMINI QUERY ERR]", repr(e))
+        last_debug_error = f"query_err: {type(e).__name__}: {e}"
         return "cartoon character clipart png high resolution"
 
 
 def generate_clean_variant_gemini(cutout_rgba: Image.Image, hint_query: str = "") -> HdCandidate | None:
-    """
-    Запасной вариант через Gemini: перерисовывает/очищает элемент на чистом белом фоне
-    в высоком разрешении, если внешний поиск картинок не настроен или ничего не нашёл.
-    """
+    """Перерисовывает элемент на чистом белом фоне в высоком разрешении через Gemini."""
+    global last_debug_error
+
     if not GEMINI_API_KEY:
-        print("[GEMINI IMG ERR] GEMINI_API_KEY is empty")
+        last_debug_error = "GEMINI_API_KEY is empty"
         return None
 
     try:
@@ -85,7 +90,7 @@ def generate_clean_variant_gemini(cutout_rgba: Image.Image, hint_query: str = ""
 
         candidates_list = getattr(resp, "candidates", None) or []
         if not candidates_list:
-            print("[GEMINI IMG ERR] Empty candidates in response")
+            last_debug_error = "img_err: empty candidates"
             return None
 
         content = getattr(candidates_list[0], "content", None)
@@ -104,9 +109,9 @@ def generate_clean_variant_gemini(cutout_rgba: Image.Image, hint_query: str = ""
                     height=h,
                 )
 
-        print("[GEMINI IMG ERR] No image inline_data in response parts")
+        last_debug_error = "img_err: no image inline_data in response"
     except Exception as e:
-        print("[GEMINI IMG ERR]", repr(e))
+        last_debug_error = f"img_err: {type(e).__name__}: {e}"
         return None
 
     return None
@@ -119,10 +124,7 @@ def search_hd_candidates(
     limit: int = 4,
     timeout_sec: int = 12,
 ) -> List[HdCandidate]:
-    """
-    Ищет крупные картинки через SerpApi (если задан SERPAPI_KEY),
-    а если поиск не настроен или не дал результатов — отдаёт чистый вариант через Gemini.
-    """
+    """Ищет крупные картинки через SerpApi или отдаёт чистый вариант через Gemini."""
     candidates: List[HdCandidate] = []
 
     if SERPAPI_KEY and query:
@@ -166,8 +168,8 @@ def search_hd_candidates(
                     )
                 except Exception:
                     continue
-        except Exception as e:
-            print("[SERPAPI ERR]", repr(e))
+        except Exception:
+            pass
 
     if not candidates and cutout_rgba is not None:
         gen_cand = generate_clean_variant_gemini(cutout_rgba, hint_query=query)

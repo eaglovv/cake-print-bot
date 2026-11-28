@@ -3,7 +3,10 @@ import io
 import re
 from typing import Any, Dict, List, Tuple
 import os
+import image_search
 
+
+from image_search import last_debug_error, search_hd_candidates, suggest_search_query
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
@@ -519,7 +522,7 @@ async def on_hd_find_click(callback: types.CallbackQuery):
         session["pending_hd_target"] = None
         await callback.message.edit_text(
             f"Запрос Gemini: `{query}`.\n"
-            "Пока не удалось получить готовые варианты (проверь `GEMINI_API_KEY` или ключ поиска в `.env`). "
+            f"Пока не удалось получить готовые варианты ({image_search.last_debug_error}). Оставляю текущий элемент на листе."
             "Оставляю текущий элемент на листе.",
             parse_mode="Markdown",
         )
