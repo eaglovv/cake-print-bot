@@ -2,6 +2,7 @@ import asyncio
 import io
 import re
 from typing import Any, Dict, List, Tuple
+import os
 
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.client.session.aiohttp import AiohttpSession
