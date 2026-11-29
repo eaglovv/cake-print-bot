@@ -521,10 +521,10 @@ async def on_hd_find_click(callback: types.CallbackQuery):
     if not candidates:
         session["pending_hd_target"] = None
         await callback.message.edit_text(
-            f"Запрос Gemini: `{query}`.\n"
-            f"Пока не удалось получить готовые варианты ({image_search.last_debug_error}). Оставляю текущий элемент на листе."
-            "Оставляю текущий элемент на листе.",
-            parse_mode="Markdown",
+            f"Запрос Gemini: {query}.\n"
+            f"Пока не удалось получить готовые варианты ({image_search.last_debug_error}). "
+            f"Оставляю текущий элемент на листе.",
+            parse_mode=None,
         )
         return
 
@@ -664,10 +664,6 @@ async def main():
     bot, dp = create_bot_and_dispatcher()
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
 
 
 if __name__ == "__main__":
