@@ -55,7 +55,7 @@ def suggest_search_query(cutout_rgba: Image.Image) -> str:
 
 
 def _make_upscaled_candidate(cutout_rgba: Image.Image, min_px: int) -> HdCandidate:
-    """Аккуратно увеличивает вырезанный элемент с лёгкой коррекцией резкости."""
+    """Аккуратно увеличивает элемент и сглаживает контуры надписей/стикеров."""
     src = cutout_rgba.convert("RGBA")
     bbox = src.getbbox()
     if bbox:
@@ -67,17 +67,24 @@ def _make_upscaled_candidate(cutout_rgba: Image.Image, min_px: int) -> HdCandida
     new_w = max(1, round(w * scale))
     new_h = max(1, round(h * scale))
 
+    # 1. Плавное масштабирование
     upscaled = src.resize((new_w, new_h), Image.Resampling.LANCZOS)
-    sharpened_rgb = upscaled.convert("RGB").filter(
-        ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3)
-    )
-    out_img = sharpened_rgb.convert("RGBA")
-    out_img.putalpha(upscaled.getchannel("A"))
+
+    # 2. Лёгкое сглаживание «лесенки» на RGB и альфа-канале
+    rgb = upscaled.convert("RGB").filter(ImageFilter.GaussianBlur(radius=0.55))
+    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.3, percent=155, threshold=8))
+
+    alpha = upscaled.getchannel("A")
+    if alpha.getextrema() != (255, 255):
+        alpha = alpha.filter(ImageFilter.GaussianBlur(radius=0.6))
+
+    out_img = rgb.convert("RGBA")
+    out_img.putalpha(alpha)
 
     buf = io.BytesIO()
     out_img.save(buf, format="PNG")
     return HdCandidate(
-        source_label="Local Lanczos upscale",
+        source_label="Local smooth upscale",
         image_bytes=buf.getvalue(),
         width=new_w,
         height=new_h,
