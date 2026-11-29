@@ -2,10 +2,9 @@ import io
 from dataclasses import dataclass
 from typing import List
 
-import requests
-from PIL import Image
+from PIL import Image, ImageFilter
 
-from config import GEMINI_API_KEY, SERPAPI_KEY
+from config import GEMINI_API_KEY
 
 
 @dataclass
@@ -20,13 +19,13 @@ last_debug_error: str = ""
 
 
 def suggest_search_query(cutout_rgba: Image.Image) -> str:
-    """Через Gemini определяет объект на вырезанном куске и формирует короткий запрос."""
+    """Через текстовый Gemini определяет объект на куске и формирует короткий запрос."""
     global last_debug_error
     last_debug_error = ""
 
     if not GEMINI_API_KEY:
         last_debug_error = "GEMINI_API_KEY is empty"
-        return "cartoon character clipart png high resolution"
+        return "cartoon character clipart png"
 
     try:
         from google import genai
@@ -38,8 +37,8 @@ def suggest_search_query(cutout_rgba: Image.Image) -> str:
         client = genai.Client(api_key=GEMINI_API_KEY)
         prompt = (
             "Identify the single subject on this cropped sticker/cake-topper image. "
-            "Output ONLY a short 3-6 word English search query to find a clean, high-resolution "
-            "PNG or clipart version of this exact subject. No quotes, no markdown."
+            "Output ONLY a short 3-5 word English search query to find a clean, high-resolution "
+            "PNG or clipart version of this exact subject on a plain background. No quotes, no markdown."
         )
         resp = client.models.generate_content(
             model="gemini-2.5-flash",
@@ -49,72 +48,40 @@ def suggest_search_query(cutout_rgba: Image.Image) -> str:
             ],
         )
         query = (resp.text or "").strip().strip('"').strip("'")
-        return query or "cartoon character clipart png high resolution"
+        return query or "cartoon character clipart png"
     except Exception as e:
-        last_debug_error = f"query_err: {type(e).__name__}: {e}"
-        return "cartoon character clipart png high resolution"
+        last_debug_error = f"gemini_text_err: {type(e).__name__}: {e}"
+        return "cartoon character clipart png"
 
 
-def generate_clean_variant_gemini(cutout_rgba: Image.Image, hint_query: str = "") -> HdCandidate | None:
-    """Перерисовывает элемент на чистом белом фоне в высоком разрешении через Gemini."""
-    global last_debug_error
+def _make_upscaled_candidate(cutout_rgba: Image.Image, min_px: int) -> HdCandidate:
+    """Аккуратно увеличивает вырезанный элемент с лёгкой коррекцией резкости."""
+    src = cutout_rgba.convert("RGBA")
+    bbox = src.getbbox()
+    if bbox:
+        src = src.crop(bbox)
 
-    if not GEMINI_API_KEY:
-        last_debug_error = "GEMINI_API_KEY is empty"
-        return None
+    w, h = src.size
+    target_long = max(min_px, max(w, h) * 2)
+    scale = target_long / max(1, max(w, h))
+    new_w = max(1, round(w * scale))
+    new_h = max(1, round(h * scale))
 
-    try:
-        from google import genai
-        from google.genai import types
+    upscaled = src.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    sharpened_rgb = upscaled.convert("RGB").filter(
+        ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3)
+    )
+    out_img = sharpened_rgb.convert("RGBA")
+    out_img.putalpha(upscaled.getchannel("A"))
 
-        buf = io.BytesIO()
-        cutout_rgba.convert("RGBA").save(buf, format="PNG")
-
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        subject_part = f" ({hint_query})" if hint_query else ""
-        prompt = (
-            f"Recreate this exact sticker/cake topper element{subject_part} cleanly and sharply "
-            "on a solid pure white background (#FFFFFF). Keep the exact character/design, "
-            "remove blur and compression artifacts, no extra objects, no text."
-        )
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash-image",
-            contents=[
-                types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-            ),
-        )
-
-        candidates_list = getattr(resp, "candidates", None) or []
-        if not candidates_list:
-            last_debug_error = "img_err: empty candidates"
-            return None
-
-        content = getattr(candidates_list[0], "content", None)
-        parts = getattr(content, "parts", None) or []
-
-        for part in parts:
-            inline = getattr(part, "inline_data", None)
-            if inline and getattr(inline, "data", None):
-                raw = inline.data
-                with Image.open(io.BytesIO(raw)) as im:
-                    w, h = im.size
-                return HdCandidate(
-                    source_label="Gemini clean variant",
-                    image_bytes=raw,
-                    width=w,
-                    height=h,
-                )
-
-        last_debug_error = "img_err: no image inline_data in response"
-    except Exception as e:
-        last_debug_error = f"img_err: {type(e).__name__}: {e}"
-        return None
-
-    return None
+    buf = io.BytesIO()
+    out_img.save(buf, format="PNG")
+    return HdCandidate(
+        source_label="Local Lanczos upscale",
+        image_bytes=buf.getvalue(),
+        width=new_w,
+        height=new_h,
+    )
 
 
 def search_hd_candidates(
@@ -122,58 +89,14 @@ def search_hd_candidates(
     cutout_rgba: Image.Image | None = None,
     min_px: int = 600,
     limit: int = 4,
-    timeout_sec: int = 12,
+    timeout_sec: int = 10,
 ) -> List[HdCandidate]:
-    """Ищет крупные картинки через SerpApi или отдаёт чистый вариант через Gemini."""
-    candidates: List[HdCandidate] = []
+    """
+    Возвращает подготовленный вариант в высоком разрешении на базе вырезанного элемента,
+    если внешний поиск не используется.
+    """
+    if cutout_rgba is None:
+        return []
 
-    if SERPAPI_KEY and query:
-        params = {
-            "engine": "google_images",
-            "q": query,
-            "api_key": SERPAPI_KEY,
-            "tbs": "isz:l",
-            "num": limit * 3,
-        }
-        try:
-            resp = requests.get("https://serpapi.com/search.json", params=params, timeout=timeout_sec)
-            resp.raise_for_status()
-            results = resp.json().get("images_results") or []
-
-            for item in results:
-                if len(candidates) >= limit:
-                    break
-                img_url = item.get("original")
-                if not img_url or not isinstance(img_url, str):
-                    continue
-                try:
-                    img_resp = requests.get(
-                        img_url,
-                        timeout=timeout_sec,
-                        headers={"User-Agent": "Mozilla/5.0"},
-                    )
-                    img_resp.raise_for_status()
-                    raw = img_resp.content
-                    with Image.open(io.BytesIO(raw)) as im:
-                        w, h = im.size
-                    if max(w, h) < min_px:
-                        continue
-                    candidates.append(
-                        HdCandidate(
-                            source_label=img_url,
-                            image_bytes=raw,
-                            width=w,
-                            height=h,
-                        )
-                    )
-                except Exception:
-                    continue
-        except Exception:
-            pass
-
-    if not candidates and cutout_rgba is not None:
-        gen_cand = generate_clean_variant_gemini(cutout_rgba, hint_query=query)
-        if gen_cand:
-            candidates.append(gen_cand)
-
-    return candidates
+    cand = _make_upscaled_candidate(cutout_rgba, min_px=min_px)
+    return [cand]
